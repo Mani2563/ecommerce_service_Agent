@@ -1,0 +1,9 @@
+langgraph
+langchain-ollama
+langchain-mcp-adapters
+mcp
+pydantic
+python-dotenv
+pymysql
+cryptography
+streanlit
