@@ -15,8 +15,14 @@ from langgraph.checkpoint.base import (
     SerializerProtocol,
     get_checkpoint_id,
     get_checkpoint_metadata,
-    writes_sort_key,
 )
+
+try:
+    from langgraph.checkpoint.base import writes_sort_key
+except ImportError:
+    def writes_sort_key(task_path: str, task_id: str, idx: int) -> tuple[str, str, int]:
+        """Fallback sort key compatible with langgraph-checkpoint >= 4.0."""
+        return (task_path or "", task_id, int(idx))
 
 from app.database.connection import get_connection
 

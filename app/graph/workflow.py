@@ -5,7 +5,7 @@ from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
+from langchain_groq import ChatGroq
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
@@ -19,15 +19,8 @@ from app.graph.state import (
 from app.monitoring.logging_config import get_stderr_logger
 from app.prompts.support_prompt import build_support_system_prompt
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
-OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "2048"))
-OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "1024"))
-OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
-_raw_reasoning = os.getenv("OLLAMA_REASONING", "").strip().lower()
-OLLAMA_REASONING: bool | None = (
-    True if _raw_reasoning == "true" else (False if _raw_reasoning == "false" else None)
-)
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_MAX_TOKENS = int(os.getenv("GROQ_MAX_TOKENS", "1024"))
 
 perf_logger = get_stderr_logger("shopease.perf")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
@@ -82,34 +75,13 @@ def prepare_messages_for_llm(messages: list) -> list:
     return prepared
 
 
-def apply_no_think_directive(messages: list) -> list:
-    """Append /no_think to a copy of the latest HumanMessage when reasoning is disabled."""
-    if OLLAMA_REASONING is True:
-        return messages
-    updated = list(messages)
-    for idx in range(len(updated) - 1, -1, -1):
-        msg = updated[idx]
-        if isinstance(msg, HumanMessage) and isinstance(msg.content, str):
-            if "/no_think" not in msg.content:
-                updated[idx] = HumanMessage(
-                    content=f"{msg.content} /no_think",
-                    id=msg.id,
-                    name=msg.name,
-                )
-            break
-    return updated
-
-
 def build_graph(tools: list):
     """Build and compile the async LangGraph StateGraph with HITL approval gate."""
-    llm = ChatOllama(
-        model=OLLAMA_MODEL,
-        base_url=OLLAMA_BASE_URL,
+    llm = ChatGroq(
+        model=GROQ_MODEL,
+        api_key=os.getenv("GROQ_API_KEY") or None,
         temperature=0,
-        num_ctx=OLLAMA_NUM_CTX,
-        num_predict=OLLAMA_NUM_PREDICT,
-        keep_alive=OLLAMA_KEEP_ALIVE,
-        reasoning=OLLAMA_REASONING,
+        max_tokens=GROQ_MAX_TOKENS,
     )
     llm_with_tools = llm.bind_tools(tools)
 
@@ -120,9 +92,7 @@ def build_graph(tools: list):
 
         t_p0 = time.perf_counter()
         system_prompt = build_support_system_prompt(customer_id, customer_name)
-        recent_messages = apply_no_think_directive(
-            prepare_messages_for_llm(window_messages(state["messages"]))
-        )
+        recent_messages = prepare_messages_for_llm(window_messages(state["messages"]))
         t_p1 = time.perf_counter()
 
         t_llm0 = time.perf_counter()
@@ -136,24 +106,26 @@ def build_graph(tools: list):
         clean_chars = len(response.content) if isinstance(getattr(response, "content", None), str) else 0
 
         meta = getattr(response, "response_metadata", {}) or {}
-        load_ms = (meta.get("load_duration") or 0) / 1e6
-        prompt_eval_ms = (meta.get("prompt_eval_duration") or 0) / 1e6
-        eval_ms = (meta.get("eval_duration") or 0) / 1e6
+        usage = getattr(response, "usage_metadata", None) or {}
+        token_usage = meta.get("token_usage") or {}
+        input_tokens = usage.get("input_tokens") or token_usage.get("prompt_tokens")
+        output_tokens = usage.get("output_tokens") or token_usage.get("completion_tokens")
+        finish_reason = meta.get("finish_reason")
         think_chars = len(
             (getattr(response, "additional_kwargs", {}) or {}).get("reasoning_content")
             or ""
         )
         tool_calls = getattr(response, "tool_calls", None) or []
         perf_logger.info(
-            "agent_node prompt_build=%.4fs llm_total=%.3fs load=%.0fms prefill=%.0fms "
-            "gen=%.0fms prompt_tok=%s eval_tok=%s think_chars=%d raw_chars=%d clean_chars=%d msgs=%d tool_calls=%d",
+            "agent_node model=%s prompt_build=%.4fs llm_total=%.3fs "
+            "input_tok=%s output_tok=%s finish_reason=%s think_chars=%d "
+            "raw_chars=%d clean_chars=%d msgs=%d tool_calls=%d",
+            GROQ_MODEL,
             t_p1 - t_p0,
             t_llm1 - t_llm0,
-            load_ms,
-            prompt_eval_ms,
-            eval_ms,
-            meta.get("prompt_eval_count"),
-            meta.get("eval_count"),
+            input_tokens,
+            output_tokens,
+            finish_reason,
             think_chars,
             raw_chars,
             clean_chars,
@@ -175,16 +147,15 @@ def build_graph(tools: list):
                     ]
                 }
         elif not str(getattr(response, "content", "") or "").strip():
-            done_reason = meta.get("done_reason")
             perf_logger.warning(
-                "agent_node empty_reply done_reason=%s eval_tok=%s",
-                done_reason,
-                meta.get("eval_count"),
+                "agent_node empty_reply finish_reason=%s output_tok=%s",
+                finish_reason,
+                output_tokens,
             )
             fallback = (
                 "The assistant ran out of generation tokens while reasoning before finishing a tool call. "
                 "Please try again or mention a specific Order ID (e.g., ORD_1001)."
-                if done_reason == "length"
+                if finish_reason == "length"
                 else "The assistant returned an empty response. Please try asking again."
             )
             return {"messages": [AIMessage(content=fallback)]}

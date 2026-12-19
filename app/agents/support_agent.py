@@ -24,9 +24,8 @@ from app.graph.state import (
     get_default_thread_id,
 )
 from app.graph.workflow import (   
-    OLLAMA_BASE_URL,
-    OLLAMA_MODEL,
-    OLLAMA_NUM_CTX,
+    GROQ_MAX_TOKENS,
+    GROQ_MODEL,
     build_graph,
     get_pending_actions,
     resume_agent_turn,
@@ -38,9 +37,8 @@ MCP_SERVERS_DIR = PROJECT_ROOT / "app" / "mcp_servers"
 perf_logger = get_stderr_logger("shopease.perf")
 
 __all__ = [
-    "OLLAMA_BASE_URL",
-    "OLLAMA_MODEL",
-    "OLLAMA_NUM_CTX",
+    "GROQ_MODEL",
+    "GROQ_MAX_TOKENS",
     "SENSITIVE_TOOLS",
     "verify_customer",
     "get_default_thread_id",

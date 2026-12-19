@@ -1,6 +1,6 @@
 # ShopEase — Agentic AI E-Commerce Storefront & Support Portal
 
-A full-stack, **100% local** e-commerce storefront, order management system, and **Agentic AI Customer Support** application powered by **Streamlit**, **MySQL**, **Model Context Protocol (MCP)** over `stdio`, **LangGraph** (with **Human-in-the-Loop** approval), and **Ollama** (`qwen3:4b`).
+A full-stack e-commerce storefront, order management system, and **Agentic AI Customer Support** application powered by **Streamlit**, **MySQL**, **Model Context Protocol (MCP)** over `stdio`, **LangGraph** (with **Human-in-the-Loop** approval), and **Groq API** (`openai/gpt-oss-120b`).
 
 ---
 
@@ -17,7 +17,7 @@ A full-stack, **100% local** e-commerce storefront, order management system, and
   * Triggers formal multipart **HTML + plain-text emails** (`app/services/email_service.py`) over Gmail `SMTP_SSL` (or logs to `email_notifications` in demo mode when SMTP isn't configured), guarded by `ofd_email_sent`.
   * Email CTAs deep-link directly back into the portal (`/?order_id=...&action=confirm|reschedule`) alongside a visual 4-step tracking stepper.
 * **Agentic AI Support with MCP + Human-in-the-Loop (`app/agents/support_agent.py`, `app/graph/`)**
-  * **Local LLM:** Runs `qwen3:4b` locally via `ChatOllama` (`temperature=0`, `num_ctx=4096`).
+  * **Cloud LLM:** Runs `openai/gpt-oss-120b` via `ChatGroq` (`temperature=0`, `max_tokens=1024`).
   * **2 MCP Servers (`stdio`):** Modular order logistics and store policy tools (`app/mcp_servers/`) with strict Pydantic schemas and deterministic MySQL/business-rule guardrails.
   * **HITL Safety Gate:** LangGraph `approval_gate` calls `interrupt(...)` before mutating actions (`cancel_order`, `request_refund_or_replacement`, `update_address`) execute, requiring explicit supervisor **Approve / Reject** confirmation.
 * **Super Admin Operations Portal (`frontend/views/admin_view.py`)**
@@ -38,7 +38,7 @@ User Browser (http://localhost:8501)
           │         └──▶ Gmail SMTP_SSL (port 465) or MySQL Demo Log
           │
           └──▶ app/agents/support_agent.py + app/graph/* (LangGraph StateGraph + HITL)
-                    ├──▶ Local Ollama (http://localhost:11434, model: qwen3:4b)
+                    ├──▶ Groq API (model: openai/gpt-oss-120b via GROQ_API_KEY)
                     ├──▶ MCP stdio: app/mcp_servers/orders_mcp.py  (OrdersLogisticsServer)
                     └──▶ MCP stdio: app/mcp_servers/support_mcp.py (SupportPolicyServer)
 ```
@@ -53,7 +53,9 @@ mcp-agent-demo/
 ├── .gitignore
 ├── Dockerfile
 ├── README.md
+├── pytest.ini
 ├── requirements.txt
+├── requirements-dev.txt
 │
 ├── app/
 │   ├── __init__.py
@@ -102,9 +104,15 @@ mcp-agent-demo/
 │       └── admin_view.py                    # Dark-sidebar Admin Overview, ECharts, Tickets & Audit Logs
 │
 └── tests/
-    ├── test_security.py                     # Auth validation, password hashing & ownership tests
-    ├── test_workflows.py                    # HITL routing, MCP paths & policy search tests
-    └── test_ui_flows.py                     # End-to-end Streamlit AppTest suite
+    ├── conftest.py                          # Shared fixtures, FakeLLM & Streamlit E2E server
+    ├── test_security.py                     # Auth validation, hashing, scoping & SQLi tests
+    ├── test_workflows.py                    # HITL routing, Groq config & message prep tests
+    ├── test_checkpointer.py                 # Async MySQLCheckpointSaver & HITL restart tests
+    ├── test_order_lifecycle.py              # Order stock, cancel, IDOR & refund lifecycle tests
+    ├── test_ui_flows.py                     # Streamlit AppTest flows with mocked Groq
+    └── e2e/
+        ├── run_app_mocked.py                # Test-only Streamlit launcher mocking ChatGroq
+        └── test_browser_e2e.py              # Playwright browser E2E suite
 ```
 
 ---
@@ -117,10 +125,9 @@ mcp-agent-demo/
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
-2. **Configure `.env`:** Copy `.env.example` to `.env` and fill in your local MySQL / Ollama / optional Gmail SMTP credentials.
-3. **Pull local LLM & seed MySQL:**
+2. **Configure `.env`:** Copy `.env.example` to `.env` and fill in your `GROQ_API_KEY`, local MySQL, and optional Gmail SMTP credentials.
+3. **Seed MySQL:**
    ```powershell
-   ollama pull qwen3:4b
    python app/database/init_db.py
    ```
 4. **Run the Web Portal:**
@@ -131,7 +138,11 @@ mcp-agent-demo/
    ```powershell
    python -m app.main
    ```
-6. **Run Automated Tests:**
+6. **Run Automated Tests (`pytest`):**
    ```powershell
-   python -m unittest discover -s tests -v
+   pip install -r requirements-dev.txt
+   playwright install chromium
+   pytest -m unit                # Fast unit tests (no MySQL or Groq key needed)
+   pytest -m integration         # MySQL + MCP + AppTest tests (mocked Groq)
+   pytest -m e2e                 # Playwright Chromium E2E tests (mocked Groq)
    ```

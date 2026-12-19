@@ -174,13 +174,13 @@ def render_storefront(customer: dict | None) -> None:
             btn_row = st.container(horizontal=True, vertical_alignment="center")
             with btn_row:
                 with st.container(key="hero_shop_btn"):
-                    if st.button(
+                    st.button(
                         "Shop now",
                         icon=":material/arrow_forward:",
                         key="hero_shop_now_trigger",
-                    ):
-                        _reset_store_filters(bounds)
-                        st.rerun()
+                        on_click=_reset_store_filters,
+                        args=(bounds,),
+                    )
                 st.caption(f"Live catalog span: ₹{min_bound:,} – ₹{max_bound:,}")
         with hero_right:
             st.image(
@@ -274,14 +274,14 @@ def render_storefront(customer: dict | None) -> None:
             text_alignment="center",
         )
         with st.container(horizontal_alignment="center"):
-            if st.button(
+            st.button(
                 "Reset filters",
                 icon=":material/restart_alt:",
                 type="primary",
                 key="store_empty_reset_btn",
-            ):
-                _reset_store_filters(bounds)
-                st.rerun()
+                on_click=_reset_store_filters,
+                args=(bounds,),
+            )
         return
 
     with st.container(horizontal=True, vertical_alignment="center"):

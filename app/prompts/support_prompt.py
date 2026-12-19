@@ -16,6 +16,6 @@ def build_support_system_prompt(customer_id: str, customer_name: str) -> SystemM
             "questions, and list_customer_orders to list multiple orders.\n"
             "4. Never invent URLs; use create_support_ticket directly.\n"
             "5. If SHIPPED, OUT_FOR_DELIVERY, or RESCHEDULED, cancellation/refund is blocked—advise refusing doorstep delivery. "
-            "Refunds/replacements are strictly for DELIVERED orders.\n/no_think"
+            "Refunds/replacements are strictly for DELIVERED orders."
         )
     )
