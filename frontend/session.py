@@ -3,13 +3,13 @@ import threading
 
 import streamlit as st
 
-from backend.repositories.chat_repo import (
+from app.database.repositories.chat_repo import (
     get_customer_sessions,
     get_thread_chat_history,
     save_chat_message,
 )
-from backend.repositories.orders_repo import sync_order_statuses
-from backend.support_agent import (
+from app.database.repositories.orders_repo import sync_order_statuses
+from app.agents.support_agent import (
     build_run_config,
     create_session_thread_id,
     get_default_thread_id,
@@ -18,39 +18,40 @@ from backend.support_agent import (
 )
 
 
-def _ensure_event_loop() -> asyncio.AbstractEventLoop:
-    """Create and persist one background asyncio loop across Streamlit reruns."""
-    if "event_loop" not in st.session_state:
-        loop = asyncio.new_event_loop()
-        thread = threading.Thread(
-            target=loop.run_forever, daemon=True, name="agent-async-loop"
-        )
-        thread.start()
-        st.session_state["event_loop"] = loop
-        st.session_state["event_loop_thread"] = thread
-    return st.session_state["event_loop"]
+@st.cache_resource(show_spinner=False)
+def _get_shared_agent_runtime() -> dict:
+    """Create one process-wide event loop, persistent MCP sessions, and compiled graph."""
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(
+        target=loop.run_forever, daemon=True, name="agent-async-loop"
+    )
+    thread.start()
+    future = asyncio.run_coroutine_threadsafe(initialize_agent(), loop)
+    stack, graph = future.result()
+    return {"loop": loop, "thread": thread, "stack": stack, "graph": graph}
 
 
 def run_async(coro):
-    """Run an async coroutine on the persistent session event loop."""
-    loop = _ensure_event_loop()
-    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    """Run an async coroutine on the shared persistent agent event loop."""
+    runtime = _get_shared_agent_runtime()
+    future = asyncio.run_coroutine_threadsafe(coro, runtime["loop"])
     return future.result()
 
 
 def init_session_state() -> None:
     """Initialize required Streamlit session state keys once."""
-    _ensure_event_loop()
     st.session_state.setdefault("customer", None)
     st.session_state.setdefault("is_admin", False)
     st.session_state.setdefault("active_page", "store")
     st.session_state.setdefault("post_login_page", None)
     st.session_state.setdefault("pending_delivery_action", None)
+    st.session_state.setdefault("pending_cart_addition", None)
     st.session_state.setdefault("active_dialog", None)
+    st.session_state.setdefault("selected_product", None)
+    st.session_state.setdefault("admin_section", "Overview")
     st.session_state.setdefault("post_login_dialog", None)
     st.session_state.setdefault("auth_notice", None)
     st.session_state.setdefault("carts", {"default": []})
-    st.session_state.setdefault("family_member", "")
     st.session_state.setdefault("thread_id", None)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending_actions", [])
@@ -72,28 +73,19 @@ def run_startup_sync() -> None:
 
 
 def ensure_agent_graph():
-    """Compile and cache the MCP client + LangGraph checkpointer in session state."""
-    if st.session_state["agent_graph"] is None:
+    """Return the shared persistent MCP + LangGraph runtime."""
+    if st.session_state.get("agent_graph") is None:
         with st.spinner("Connecting to MCP support servers..."):
-            client, graph = run_async(initialize_agent())
-            st.session_state["mcp_client"] = client
-            st.session_state["agent_graph"] = graph
+            runtime = _get_shared_agent_runtime()
+            st.session_state["mcp_client"] = runtime["stack"]
+            st.session_state["agent_graph"] = runtime["graph"]
     return st.session_state["agent_graph"]
 
 
-def get_active_cart_key() -> str:
-    """Return the cart bucket key (Prime supports per-family-member carts)."""
-    customer = st.session_state.get("customer")
-    if customer and customer.get("account_type") == "PRIME":
-        member = st.session_state.get("family_member", "").strip()
-        return member or customer["name"]
-    return "default"
-
-
 def get_active_cart() -> list[dict]:
-    """Return the mutable cart list for the current shopper / Prime family member."""
+    """Return the mutable cart list for the current shopper."""
     carts = st.session_state.setdefault("carts", {"default": []})
-    return carts.setdefault(get_active_cart_key(), [])
+    return carts.setdefault("default", [])
 
 
 def total_cart_items() -> int:
@@ -101,14 +93,50 @@ def total_cart_items() -> int:
     return sum(int(item["quantity"]) for item in get_active_cart())
 
 
+def get_cart_quantity(product_id: str) -> int:
+    """Return the quantity of ``product_id`` currently in the active cart."""
+    for item in get_active_cart():
+        if item["product_id"] == product_id:
+            return int(item["quantity"])
+    return 0
+
+
+def validate_cart_quantity(product: dict, quantity: int) -> str | None:
+    """Return an error message if ``quantity`` exceeds available stock, else None."""
+    max_stock = int(product["stock_quantity"])
+    requested = int(quantity)
+    name = product["name"]
+    if max_stock <= 0:
+        return f"{name} is currently out of stock."
+    if requested < 1:
+        return "Quantity must be at least 1."
+
+    existing = get_cart_quantity(product["product_id"])
+    remaining = max(0, max_stock - existing)
+    if existing + requested > max_stock:
+        if existing > 0:
+            return (
+                f"Cannot add {requested} × {name}: only {max_stock} in stock "
+                f"({existing} already in cart, {remaining} more allowed)."
+            )
+        return (
+            f"Cannot add {requested} × {name}: only {max_stock} unit(s) available in stock."
+        )
+    return None
+
+
 def add_to_cart(product: dict, quantity: int) -> None:
-    """Add or increment a product in the active cart, capped by available stock."""
+    """Add or increment a product in the active cart, rejecting over-stock quantities."""
+    if error_msg := validate_cart_quantity(product, quantity):
+        raise ValueError(error_msg)
+
     cart = get_active_cart()
     pid = product["product_id"]
     max_stock = int(product["stock_quantity"])
+    requested = int(quantity)
     for item in cart:
         if item["product_id"] == pid:
-            item["quantity"] = min(max_stock, int(item["quantity"]) + int(quantity))
+            item["quantity"] = int(item["quantity"]) + requested
             item["max_stock"] = max_stock
             return
 
@@ -118,7 +146,7 @@ def add_to_cart(product: dict, quantity: int) -> None:
             "name": product["name"],
             "category": product["category"],
             "price": float(product["price"]),
-            "quantity": min(max_stock, int(quantity)),
+            "quantity": requested,
             "max_stock": max_stock,
         }
     )
@@ -126,15 +154,13 @@ def add_to_cart(product: dict, quantity: int) -> None:
 
 def remove_from_cart(product_id: str) -> None:
     """Remove an item from the active cart."""
-    key = get_active_cart_key()
     carts = st.session_state.setdefault("carts", {"default": []})
-    carts[key] = [i for i in carts.get(key, []) if i["product_id"] != product_id]
+    carts["default"] = [i for i in carts.get("default", []) if i["product_id"] != product_id]
 
 
 def clear_active_cart() -> None:
     """Empty the active cart after checkout."""
-    key = get_active_cart_key()
-    st.session_state.setdefault("carts", {})[key] = []
+    st.session_state.setdefault("carts", {})["default"] = []
 
 
 def welcome_message(customer: dict) -> dict[str, str]:
@@ -157,14 +183,13 @@ def load_thread_messages(customer: dict, thread_id: str) -> list[dict[str, str]]
 
 
 def login_customer(customer: dict) -> None:
-    """Initialize session state for a verified customer and preserve any guest cart."""
+    """Initialize session state for a verified customer."""
     sessions = get_customer_sessions(customer["customer_id"], limit=15)
     thread_id = (
         sessions[0]["thread_id"]
         if sessions
         else get_default_thread_id(customer["customer_id"])
     )
-    guest_items = list(st.session_state.get("carts", {}).get("default", []))
 
     st.session_state["is_admin"] = False
     st.session_state["customer"] = customer
@@ -174,21 +199,19 @@ def login_customer(customer: dict) -> None:
     st.session_state["messages"] = load_thread_messages(customer, thread_id)
     st.session_state["auth_notice"] = None
 
-    if customer.get("account_type") == "PRIME":
-        st.session_state["family_member"] = customer["name"]
-        if guest_items:
-            st.session_state["carts"]["default"] = []
-            for item in guest_items:
-                add_to_cart(
-                    {
-                        "product_id": item["product_id"],
-                        "name": item["name"],
-                        "category": item["category"],
-                        "price": item["price"],
-                        "stock_quantity": item["max_stock"],
-                    },
-                    item["quantity"],
-                )
+    if pending_item := st.session_state.pop("pending_cart_addition", None):
+        prod = pending_item["product"]
+        qty = int(pending_item["quantity"])
+        try:
+            add_to_cart(prod, qty)
+        except ValueError as exc:
+            st.session_state["pending_toast"] = str(exc)
+        else:
+            added_msg = f"Added {qty} × {prod['name']} to your cart."
+            existing_toast = st.session_state.get("pending_toast")
+            st.session_state["pending_toast"] = (
+                f"{existing_toast} {added_msg}" if existing_toast else added_msg
+            )
 
     next_page = st.session_state.pop("post_login_page", None)
     if next_page:
@@ -216,16 +239,15 @@ def switch_chat_session(customer: dict, target_thread_id: str, graph) -> None:
 
 
 def logout_session() -> None:
-    """Stop the background loop, clear session state, and return to the storefront."""
-    loop = st.session_state.get("event_loop")
-    if loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(loop.stop)
+    """Clear per-user session state and return to the storefront (keep shared MCP warm)."""
     st.session_state.clear()
 
 
 def close_active_dialog() -> None:
     """Reset active dialog and post-login redirect state on modal dismissal."""
     st.session_state["active_dialog"] = None
+    st.session_state["selected_product"] = None
+    st.session_state["pending_cart_addition"] = None
     st.session_state["post_login_dialog"] = None
     st.session_state["auth_notice"] = None
 

@@ -6,4 +6,4 @@ pydantic
 python-dotenv
 pymysql
 cryptography
-streanlit
+streamlit

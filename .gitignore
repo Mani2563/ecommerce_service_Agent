@@ -3,32 +3,15 @@
 .env.*
 !.env.example
 
-# Virtual environments
+# Virtual environment
 .venv/
-venv/
-env/
 
-# Python cache & build artifacts
+# Python cache
 __pycache__/
 *.py[cod]
-*$py.class
-*.egg-info/
-dist/
-build/
 
-# Test & linter caches
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# Logs & local databases
-*.log
-*.db
-*.sqlite
-*.sqlite3
-
-# Editor & OS files
+# Editor settings
 .vscode/
-.idea/
-.DS_Store
-Thumbs.db
+
+# Local Docker files
+docker/

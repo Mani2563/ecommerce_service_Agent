@@ -10,22 +10,34 @@ if str(PROJECT_ROOT) not in sys.path:
 
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
+_has_signed_in_session = bool(
+    st.session_state.get("customer") or st.session_state.get("is_admin")
+)
 st.set_page_config(
     page_title="ShopEase Store & Support Portal",
     page_icon=":material/shopping_bag:",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded" if _has_signed_in_session else "collapsed",
 )
 
-from frontend.session import init_session_state, run_startup_sync  
-from frontend.styles import CUSTOM_CSS  
-from frontend.views.admin_view import render_admin_portal  
-from frontend.views.cart_dialog import render_cart_dialog  
-from frontend.views.chat_dialog import render_support_chat_dialog  
-from frontend.views.header_view import render_portal_header  
-from frontend.views.login_view import render_auth_dialog  
-from frontend.views.orders_view import render_orders_dashboard  
-from frontend.views.storefront_view import render_storefront  
+from frontend.session import init_session_state, run_startup_sync   
+from frontend.styles import CUSTOM_CSS   
+from frontend.views.admin_view import render_admin_portal   
+from frontend.views.cart_dialog import render_cart_dialog   
+from frontend.views.chat_dialog import render_support_chat_dialog   
+from frontend.views.header_view import (   
+    render_customer_sidebar,
+    render_portal_header,
+)
+from frontend.views.login_view import render_auth_dialog   
+from frontend.views.orders_view import (   
+    render_customer_dashboard,
+    render_orders_dashboard,
+)
+from frontend.views.storefront_view import (   
+    render_product_detail_dialog,
+    render_storefront,
+)
 
 
 def _handle_email_query_params(customer: dict | None) -> None:
@@ -51,7 +63,7 @@ def _handle_email_query_params(customer: dict | None) -> None:
 
 
 def main() -> None:
-    """Route between Public Storefront, My Orders, Super Admin, and active modals."""
+    """Route between Public Storefront, Customer Dashboard, My Orders, Super Admin, and modals."""
     st.html(CUSTOM_CSS)
     init_session_state()
     run_startup_sync()
@@ -65,10 +77,16 @@ def main() -> None:
 
     customer = st.session_state["customer"]
     _handle_email_query_params(customer)
+    if customer:
+        render_customer_sidebar(customer)
+
     render_portal_header(customer)
     st.space("small")
 
-    if customer and st.session_state.get("active_page") == "orders":
+    active_page = st.session_state.get("active_page", "store")
+    if customer and active_page == "dashboard":
+        render_customer_dashboard(customer)
+    elif customer and active_page == "orders":
         render_orders_dashboard(customer["customer_id"])
     else:
         render_storefront(customer)
@@ -78,6 +96,8 @@ def main() -> None:
         render_auth_dialog()
     elif active_dialog == "cart":
         render_cart_dialog()
+    elif active_dialog == "product":
+        render_product_detail_dialog()
     elif active_dialog == "chat" and customer:
         render_support_chat_dialog(customer)
 

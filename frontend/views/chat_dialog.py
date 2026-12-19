@@ -1,9 +1,11 @@
 import json
+import time
 
 import streamlit as st
 
-from backend.repositories.chat_repo import get_customer_sessions
-from backend.support_agent import build_run_config, resume_agent_turn, run_agent_turn
+from app.database.repositories.chat_repo import get_customer_sessions
+from app.agents.support_agent import build_run_config, resume_agent_turn, run_agent_turn
+from app.monitoring.logging_config import get_stderr_logger
 from frontend.session import (
     append_and_persist_message,
     close_active_dialog,
@@ -12,6 +14,14 @@ from frontend.session import (
     start_new_chat_session,
     switch_chat_session,
 )
+
+QUICK_SUGGESTIONS = {
+    ":material/local_shipping: Track my latest order": "Show my recent orders and track the latest shipment.",
+    ":material/policy: Check return policy": "What is ShopEase's return and replacement policy?",
+    ":material/calendar_month: Reschedule delivery": "Can I reschedule my active delivery?",
+}
+
+perf_logger = get_stderr_logger("shopease.perf")
 
 
 def _format_session_label(session: dict) -> str:
@@ -54,10 +64,15 @@ def _render_hitl_approval_card(graph, config: dict) -> None:
     if approve_clicked or reject_clicked:
         decision = "y" if approve_clicked else "n"
         try:
-            with st.spinner("Completing action..."):
+            with st.status(
+                ":shimmer[Executing approved action...]",
+                type="compact",
+                state="running",
+            ) as action_status:
                 final_text, next_pending = run_async(
                     resume_agent_turn(graph, decision, config)
                 )
+                action_status.update(label="Action completed", state="complete")
         except Exception as exc:
             st.error(f"Error resuming agent: {exc}")
             return
@@ -73,9 +88,79 @@ def _render_hitl_approval_card(graph, config: dict) -> None:
         st.rerun()
 
 
-@st.dialog("💬 Support Assistant", width="large", on_dismiss=close_active_dialog)
+def _on_new_chat_click(customer: dict) -> None:
+    """Start a fresh chat thread before widgets instantiate on rerun."""
+    if any(m["role"] == "user" for m in st.session_state.get("messages", [])):
+        start_new_chat_session(customer)
+
+
+def _send_user_turn(customer: dict, graph, config: dict, clean_prompt: str, chat_box) -> None:
+    """Persist user message, show live thinking/searching status, and persist reply."""
+    t_req0 = time.perf_counter()
+    append_and_persist_message(
+        customer["customer_id"],
+        st.session_state["thread_id"],
+        "user",
+        clean_prompt,
+    )
+    with chat_box:
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(clean_prompt)
+
+        with st.chat_message("assistant", avatar=":material/smart_toy:"):
+            with st.status(
+                ":shimmer[Thinking & searching your order records...]",
+                type="compact",
+                state="running",
+            ) as thinking_status:
+                try:
+                    with st.status(
+                        "Checking store policies, tracking & order details...",
+                        type="step",
+                        state="running",
+                    ):
+                        final_text, pending = run_async(
+                            run_agent_turn(graph, clean_prompt, config)
+                        )
+                except Exception as exc:
+                    thinking_status.update(label="Search failed", state="error")
+                    st.error(f"Agent execution failed: {exc}")
+                    return
+                thinking_status.update(
+                    label="Approval required" if pending else "Response ready",
+                    state="complete",
+                )
+            if final_text and final_text.strip():
+                st.markdown(final_text)
+
+    perf_logger.info("ui_user_turn total=%.3fs", time.perf_counter() - t_req0)
+    st.session_state["pending_actions"] = pending
+    if final_text is not None:
+        clean_reply = final_text.strip()
+        if clean_reply:
+            append_and_persist_message(
+                customer["customer_id"],
+                st.session_state["thread_id"],
+                "assistant",
+                final_text,
+            )
+        else:
+            st.warning("The assistant returned an empty response. Please try again.")
+            return
+    st.rerun(scope="fragment")
+
+
+@st.dialog("Support assistant", width="large", on_dismiss=close_active_dialog)
 def render_support_chat_dialog(customer: dict) -> None:
-    """Render the floating Support Assistant modal with history, HITL, and input form."""
+    """Render Panel 3: Support chat modal with online status, quick chips, history, and HITL."""
+    hdr_l, hdr_r = st.columns([3.5, 1.5], vertical_alignment="center")
+    with hdr_l:
+        st.markdown("**ShopEase AI support**")
+        st.caption(f"Connected as **{customer['name']}** (`{customer['customer_id']}`)")
+    with hdr_r:
+        with st.container(horizontal_alignment="right"):
+            st.badge("Online", icon=":material/check_circle:", color="green")
+
     try:
         graph = ensure_agent_graph()
     except Exception as exc:
@@ -109,30 +194,47 @@ def render_support_chat_dialog(customer: dict) -> None:
             key="session_selector",
         )
     with new_col:
-        if st.button(
-            "New Chat",
+        st.button(
+            "New chat",
             icon=":material/add_comment:",
             width="stretch",
             key="new_chat_session",
-        ):
-            if any(m["role"] == "user" for m in st.session_state["messages"]):
-                start_new_chat_session(customer)
-                st.rerun(scope="fragment")
+            on_click=_on_new_chat_click,
+            args=(customer,),
+        )
 
     if selected_tid != current_tid:
         switch_chat_session(customer, selected_tid, graph)
         st.rerun(scope="fragment")
 
-    chat_box = st.container(height=420)
+    chat_box = st.container(height=390)
     with chat_box:
         for msg in st.session_state["messages"]:
-            with st.chat_message(msg["role"]):
+            avatar = (
+                ":material/smart_toy:"
+                if msg["role"] == "assistant"
+                else ":material/person:"
+            )
+            with st.chat_message(msg["role"], avatar=avatar):
                 st.markdown(msg["content"])
 
     config = build_run_config(customer, st.session_state["thread_id"])
     _render_hitl_approval_card(graph, config)
 
     has_pending = bool(st.session_state["pending_actions"])
+    has_user_turns = any(m["role"] == "user" for m in st.session_state["messages"])
+
+    if not has_user_turns and not has_pending:
+        picked_chip = st.pills(
+            "Suggested prompts",
+            options=list(QUICK_SUGGESTIONS.keys()),
+            label_visibility="collapsed",
+            key=f"chat_suggestions_{current_tid}",
+        )
+        if picked_chip:
+            _send_user_turn(customer, graph, config, QUICK_SUGGESTIONS[picked_chip], chat_box)
+            return
+
     with st.form("dialog_chat_form", clear_on_submit=True):
         input_col, send_col = st.columns([5, 1], vertical_alignment="bottom")
         with input_col:
@@ -145,36 +247,12 @@ def render_support_chat_dialog(customer: dict) -> None:
             )
         with send_col:
             submitted = st.form_submit_button(
-                "Send", type="primary", width="stretch", disabled=has_pending
+                "Send",
+                icon=":material/send:",
+                type="primary",
+                width="stretch",
+                disabled=has_pending,
             )
 
     if submitted and prompt.strip():
-        clean_prompt = prompt.strip()
-        append_and_persist_message(
-            customer["customer_id"],
-            st.session_state["thread_id"],
-            "user",
-            clean_prompt,
-        )
-        with chat_box:
-            with st.chat_message("user"):
-                st.markdown(clean_prompt)
-
-        try:
-            with st.spinner("Processing your request..."):
-                final_text, pending = run_async(
-                    run_agent_turn(graph, clean_prompt, config)
-                )
-        except Exception as exc:
-            st.error(f"Agent execution failed: {exc}")
-            return
-
-        st.session_state["pending_actions"] = pending
-        if final_text is not None:
-            append_and_persist_message(
-                customer["customer_id"],
-                st.session_state["thread_id"],
-                "assistant",
-                final_text,
-            )
-        st.rerun()
+        _send_user_turn(customer, graph, config, prompt.strip(), chat_box)

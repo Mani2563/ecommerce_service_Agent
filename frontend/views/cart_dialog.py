@@ -1,26 +1,57 @@
 import streamlit as st
 
-from backend.repositories.catalog_repo import place_cart_order
+from app.database.repositories.catalog_repo import place_cart_order
+from frontend.illustrations import get_empty_cart_image_path
 from frontend.session import (
     clear_active_cart,
     close_active_dialog,
     get_active_cart,
-    get_active_cart_key,
     remove_from_cart,
 )
 
 
-@st.dialog("🛒 Your Cart & Checkout", width="large", on_dismiss=close_active_dialog)
+@st.dialog("Your cart & checkout", width="large", on_dismiss=close_active_dialog)
 def render_cart_dialog() -> None:
-    """Render cart items, login gate for guests, and payment verification checkout."""
+    """Render cart items, polished empty state, login gate, and verified checkout."""
     customer = st.session_state.get("customer")
     cart = get_active_cart()
 
-    if customer and customer.get("account_type") == "PRIME":
-        st.caption(f"Prime Family Cart for: **{get_active_cart_key()}**")
-
     if not cart:
-        st.info("Your cart is empty. Browse products on the storefront and click Add to Cart.")
+        _, mid_col, _ = st.columns([1.2, 1.4, 1.2])
+        with mid_col:
+            st.image(
+                get_empty_cart_image_path(),
+                width="stretch",
+                alt="Empty shopping cart illustration",
+            )
+        st.markdown("### Your cart is empty", text_alignment="center")
+        st.caption(
+            "Looks like you haven't added anything yet. Browse the storefront to add items.",
+            text_alignment="center",
+        )
+        with st.container(horizontal_alignment="center"):
+            if st.button(
+                "Start shopping",
+                icon=":material/arrow_forward:",
+                type="primary",
+                key="empty_cart_start_shopping",
+            ):
+                close_active_dialog()
+                st.session_state["active_page"] = "store"
+                st.rerun()
+
+        st.space("small")
+        with st.container(key="trust_footer"):
+            t1, t2, t3 = st.columns(3)
+            with t1:
+                st.markdown("**:material/local_shipping: Live tracking**")
+                st.caption("Real-time hub & ETA updates")
+            with t2:
+                st.markdown("**:material/support_agent: 24/7 AI support**")
+                st.caption("Instant help with orders & returns")
+            with t3:
+                st.markdown("**:material/autorenew: Easy returns**")
+                st.caption("7-day window on electronics")
         return
 
     grand_total = 0.0
@@ -45,15 +76,16 @@ def render_cart_dialog() -> None:
                     remove_from_cart(item["product_id"])
                     st.rerun(scope="fragment")
 
-    st.divider()
-    st.markdown(f"### Cart Total: ₹{grand_total:,.2f}")
+    st.space("small")
+    st.markdown(f"### Cart total: ₹{grand_total:,.2f}")
 
     if not customer:
         st.info(
-            "Please sign in or create an account to complete your order. Your cart items will stay saved."
+            "Please sign in or create an account to complete your order. Your cart items will stay saved.",
+            icon=":material/lock:",
         )
         if st.button(
-            "Sign In / Sign Up to Place Order",
+            "Sign in / sign up to place order",
             type="primary",
             width="stretch",
             key="cart_login_gate_btn",
@@ -68,7 +100,7 @@ def render_cart_dialog() -> None:
 
     with st.form("cart_checkout_form", clear_on_submit=False):
         shipping_address = st.text_area(
-            "Delivery Address",
+            "Delivery address",
             value=customer.get("default_address", ""),
             height=75,
         )
@@ -80,20 +112,16 @@ def render_cart_dialog() -> None:
             format="%.2f",
         )
         placed = st.form_submit_button(
-            "Confirm & Place Order", type="primary", width="stretch"
+            "Confirm & place order", type="primary", width="stretch"
         )
 
     if placed:
-        family_member = (
-            get_active_cart_key() if customer.get("account_type") == "PRIME" else None
-        )
         try:
             res = place_cart_order(
                 customer_id=customer["customer_id"],
                 cart_items=cart,
                 shipping_address=shipping_address,
                 payment_amount=float(payment_amount),
-                family_member=family_member,
             )
         except ValueError as exc:
             st.error(str(exc))
