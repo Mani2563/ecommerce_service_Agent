@@ -1,4 +1,5 @@
 import asyncio
+import os
 import re
 import sys
 import time
@@ -113,17 +114,22 @@ async def prompt_and_verify_customer() -> tuple[dict, str] | None:
 
 def build_mcp_client() -> MultiServerMCPClient:
     """Configure stdio connections to both OrdersLogisticsServer and SupportPolicyServer."""
+    # MCP stdio strips env vars by default; forward runtime DB/SMTP vars explicitly
+    # so CI, Docker, and cloud deployments work without a local .env file.
+    mcp_env = {k: v for k, v in os.environ.items() if k != "GROQ_API_KEY"}
     return MultiServerMCPClient(
         {
             "orders": {
                 "transport": "stdio",
                 "command": sys.executable,
                 "args": [str(MCP_SERVERS_DIR / "orders_mcp.py")],
+                "env": mcp_env,
             },
             "support": {
                 "transport": "stdio",
                 "command": sys.executable,
                 "args": [str(MCP_SERVERS_DIR / "support_mcp.py")],
+                "env": mcp_env,
             },
         }
     )
