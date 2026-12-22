@@ -13,7 +13,8 @@ from app.database.connection import (
 
 def _portal_base_url() -> str:
     """Return the ShopEase portal base URL used for email action links."""
-    return os.getenv("PORTAL_URL", "http://localhost:8501").strip().rstrip("/")
+    base = os.getenv("PORTAL_URL") or os.getenv("FRONTEND_URL") or "http://127.0.0.1:3000"
+    return base.strip().rstrip("/")
 
 
 def send_delivery_email(

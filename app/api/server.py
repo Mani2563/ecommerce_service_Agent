@@ -88,6 +88,7 @@ def _assert_thread_scope(customer_id: str, thread_id: str) -> None:
 
 def _allowed_origins() -> list[str]:
     origins = [
+        "https://ecommerceserviceagent-frontend.vercel.app",
         "http://127.0.0.1:3000",
         "http://localhost:3000",
         "http://127.0.0.1:5500",

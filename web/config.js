@@ -10,5 +10,5 @@
 
   window.SHOPEASE_API_BASE = isLocal
     ? "http://127.0.0.1:8000"
-    : "https://YOUR-RENDER-SERVICE.onrender.com";
+    : "https://ecommerce-service-agent.onrender.com";
 })();
