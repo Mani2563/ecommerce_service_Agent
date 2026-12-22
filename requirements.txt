@@ -6,4 +6,5 @@ pydantic
 python-dotenv
 pymysql
 cryptography
-streamlit
+fastapi
+uvicorn[standard]

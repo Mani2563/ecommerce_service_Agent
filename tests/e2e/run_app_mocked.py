@@ -1,10 +1,11 @@
-"""Test-only Streamlit launcher that mocks ChatGroq so E2E tests never call Groq API."""
+"""Test-only FastAPI launcher that mocks ChatGroq so E2E tests never call Groq API."""
 
-import runpy
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import uvicorn
 from langchain_core.messages import AIMessage
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -26,4 +27,9 @@ _mock_llm_instance = MagicMock()
 _mock_llm_instance.bind_tools.return_value = _MockBoundGroq()
 wf.ChatGroq = MagicMock(return_value=_mock_llm_instance)  # type: ignore[misc]
 
-runpy.run_path(str(PROJECT_ROOT / "frontend" / "app.py"), run_name="__main__")
+from app.api.server import app  # noqa: E402
+
+
+if __name__ == "__main__":
+    port = int(os.getenv("TEST_API_PORT", "8000"))
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

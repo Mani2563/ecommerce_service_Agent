@@ -1,4 +1,5 @@
 import os
+import ssl
 from pathlib import Path
 
 import pymysql
@@ -14,6 +15,8 @@ MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
 MYSQL_USER = os.getenv("MYSQL_USER", "")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
 MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "")
+MYSQL_SSL = os.getenv("MYSQL_SSL", "false").strip().lower() in {"1", "true", "yes"}
+MYSQL_SSL_CA = os.getenv("MYSQL_SSL_CA", "").strip()
 
 CHAT_HISTORY_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS chat_history (
@@ -95,6 +98,15 @@ def get_connection(include_db: bool = True) -> pymysql.connections.Connection:
     }
     if include_db:
         params["database"] = MYSQL_DATABASE
+    if MYSQL_SSL:
+        ca_path = MYSQL_SSL_CA
+        if ca_path and not Path(ca_path).is_absolute():
+            ca_path = str(_ENV_PATH.parent / ca_path)
+        params["ssl"] = (
+            ssl.create_default_context(cafile=ca_path)
+            if ca_path
+            else ssl.create_default_context()
+        )
     return pymysql.connect(**params)
 
 

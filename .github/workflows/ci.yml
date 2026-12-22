@@ -1,4 +1,4 @@
-name: CI
+name: CI/CD
 
 on:
   push:
@@ -66,10 +66,10 @@ jobs:
       - name: Run unit tests
         run: pytest -m unit
 
-      - name: Run integration tests (MySQL, MCP, AppTest, mocked Groq)
+      - name: Run integration tests (MySQL, MCP, FastAPI, mocked Groq)
         run: pytest -m integration
 
-      - name: Run Playwright E2E browser tests (mocked Groq)
+      - name: Run Playwright E2E browser tests (HTML/CSS/JS UI + FastAPI, mocked Groq)
         run: pytest -m e2e --screenshot=only-on-failure --output=test-results
 
       - name: Upload Playwright artifacts on failure
@@ -79,3 +79,41 @@ jobs:
           name: playwright-test-results
           path: test-results/
           if-no-files-found: ignore
+
+  deploy-backend:
+    name: Deploy backend to Render
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "Skipping Render deploy: RENDER_DEPLOY_HOOK_URL secret is not configured yet."
+            exit 0
+          fi
+          curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+
+  deploy-frontend:
+    name: Deploy frontend to Vercel
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Deploy web/ to Vercel production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "Skipping Vercel deploy: VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID secrets are not configured yet."
+            exit 0
+          fi
+          npm install --global vercel@latest
+          vercel deploy --prod --yes --cwd web --token="$VERCEL_TOKEN"

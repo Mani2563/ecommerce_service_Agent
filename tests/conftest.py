@@ -1,11 +1,14 @@
+import functools
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import uuid
 from collections.abc import Callable, Generator
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -97,59 +100,75 @@ def _find_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_health(base_url: str, timeout: float = 30.0) -> None:
+def _wait_for_health(url: str, timeout: float = 30.0) -> None:
     deadline = time.monotonic() + timeout
-    health_url = f"{base_url}/_stcore/health"
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(health_url, timeout=2) as resp:
+            with urllib.request.urlopen(url, timeout=2) as resp:
                 if resp.status == 200:
                     return
         except Exception:
-            time.sleep(0.3)
-    raise RuntimeError(f"Streamlit server did not become healthy at {health_url}")
+            time.sleep(0.25)
+    raise RuntimeError(f"Server did not become healthy at {url}")
+
+
+def _make_web_handler(api_base: str):
+    web_dir = str(PROJECT_ROOT / "web")
+
+    class _WebHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.split("?", 1)[0] == "/config.js":
+                payload = f'window.SHOPEASE_API_BASE = "{api_base}";\n'.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            super().do_GET()
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+    return functools.partial(_WebHandler, directory=web_dir)
 
 
 @pytest.fixture(scope="session")
-def streamlit_server() -> Generator[str, None, None]:
-    """Launch Streamlit with mocked Groq for Playwright E2E tests."""
-    port = _find_free_port()
-    base_url = f"http://127.0.0.1:{port}"
-    launcher = PROJECT_ROOT / "tests" / "e2e" / "run_app_mocked.py"
+def app_servers() -> Generator[str, None, None]:
+    """Launch mocked-Groq FastAPI backend + static HTML/CSS/JS frontend for E2E tests."""
+    api_port = _find_free_port()
+    web_port = _find_free_port()
+    api_base = f"http://127.0.0.1:{api_port}"
+    web_base = f"http://127.0.0.1:{web_port}"
 
+    launcher = PROJECT_ROOT / "tests" / "e2e" / "run_app_mocked.py"
     env = os.environ.copy()
     env.setdefault("GROQ_API_KEY", "gsk_test_dummy")
     env.setdefault("MYSQL_PORT", "3306")
+    env["TEST_API_PORT"] = str(api_port)
+    env["CORS_ORIGINS"] = web_base
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        str(launcher),
-        "--server.headless",
-        "true",
-        "--server.address",
-        "127.0.0.1",
-        "--server.port",
-        str(port),
-        "--browser.gatherUsageStats",
-        "false",
-    ]
-    proc = subprocess.Popen(
-        cmd,
+    api_proc = subprocess.Popen(
+        [sys.executable, str(launcher)],
         cwd=str(PROJECT_ROOT),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", web_port), _make_web_handler(api_base))
+    web_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    web_thread.start()
+
     try:
-        _wait_for_health(base_url)
-        yield base_url
+        _wait_for_health(f"{api_base}/api/health")
+        yield web_base
     finally:
-        proc.terminate()
+        httpd.shutdown()
+        httpd.server_close()
+        api_proc.terminate()
         try:
-            proc.wait(timeout=10)
+            api_proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+            api_proc.kill()
+            api_proc.wait(timeout=5)
