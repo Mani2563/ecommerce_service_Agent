@@ -116,4 +116,4 @@ jobs:
             exit 0
           fi
           npm install --global vercel@latest
-          vercel deploy --prod --yes --cwd web --token="$VERCEL_TOKEN"
+          vercel deploy --prod --yes --token="$VERCEL_TOKEN"
