@@ -378,7 +378,7 @@
 
 .product-footer {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr;
   gap: 0.5rem;
   margin-top: 0.55rem;
 }

@@ -180,12 +180,9 @@ export function productCardHtml(p) {
           <span class="stock-label ${stock.cls}">${stock.text}</span>
         </div>
         <div class="product-footer">
-          <button class="btn btn-primary btn-sm" data-add-to-cart="${escapeHtml(p.product_id)}" ${out ? "disabled" : ""}>
+          <button class="btn btn-primary btn-sm btn-block" data-add-to-cart="${escapeHtml(p.product_id)}" ${out ? "disabled" : ""}>
             ${out ? "Out of stock" : "Add to cart"}
           </button>
-          <a href="#product/${escapeHtml(p.product_id)}" class="btn btn-outline btn-sm" aria-label="View details for ${escapeHtml(p.name)}">
-            Details
-          </a>
         </div>
       </div>
     </article>

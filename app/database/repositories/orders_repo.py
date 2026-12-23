@@ -161,14 +161,24 @@ def get_customer_orders_with_tracking(customer_id: str) -> list[dict]:
                     se.details AS latest_details,
                     se.updated_at AS tracking_updated_at
                 FROM orders o
-                LEFT JOIN shipment_events se
-                    ON se.event_id = (
-                        SELECT se2.event_id
-                        FROM shipment_events se2
-                        WHERE se2.order_id = o.order_id
-                        ORDER BY se2.updated_at DESC, se2.event_id DESC
-                        LIMIT 1
-                    )
+                LEFT JOIN (
+                    SELECT order_id, location, eta, details, updated_at
+                    FROM (
+                        SELECT
+                            order_id,
+                            location,
+                            eta,
+                            details,
+                            updated_at,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY order_id
+                                ORDER BY updated_at DESC, event_id DESC
+                            ) AS rn
+                        FROM shipment_events
+                    ) AS ranked_se
+                    WHERE rn = 1
+                ) AS se
+                    ON se.order_id = o.order_id
                 WHERE o.customer_id = %s
                 ORDER BY o.order_date DESC
                 """,
