@@ -468,6 +468,14 @@
 }
 .bubble.user { background: var(--grad-primary); color: #fff; border-bottom-right-radius: 4px; }
 .bubble.assistant { background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 4px; box-shadow: var(--shadow-xs); }
+.bubble.assistant strong { font-weight: 700; color: var(--text); }
+.bubble.assistant code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--surface-tint);
+  padding: 0.1rem 0.38rem;
+  border-radius: 6px;
+}
 
 .typing-dots { display: inline-flex; gap: 4px; padding: 0.25rem 0.2rem; }
 .typing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--purple); animation: pulse 1s infinite; }

@@ -3,7 +3,7 @@
 import { api } from "../api.js";
 import { navigate } from "../router.js";
 import { store } from "../store.js";
-import { escapeHtml, toast } from "../utils.js";
+import { escapeHtml, formatChatMarkdown, toast } from "../utils.js";
 
 const SUGGESTED_PROMPTS = [
   "Show my recent orders and track the latest shipment.",
@@ -124,6 +124,8 @@ export async function renderSupport(root) {
       : "";
     const content = isTyping
       ? `<div class="typing-dots" aria-label="AI is typing"><span></span><span></span><span></span></div>`
+      : role === "assistant"
+      ? formatChatMarkdown(text)
       : escapeHtml(text);
     row.innerHTML = `${avatar}<div class="bubble ${role}">${content}</div>`;
     stream.appendChild(row);

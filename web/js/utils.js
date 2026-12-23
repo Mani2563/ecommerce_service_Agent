@@ -22,6 +22,19 @@ export function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
+/**
+ * Safely render basic Markdown (**bold**, *italic*, `code`, bullet lines)
+ * for AI assistant messages. Always escapes HTML first to prevent XSS.
+ */
+export function formatChatMarkdown(value) {
+  let html = escapeHtml(value);
+  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  html = html.replace(/^[-*] /gm, "• ");
+  return html;
+}
+
 export function formatINR(amount) {
   return "₹" + Number(amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 }
