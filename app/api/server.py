@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -18,14 +19,45 @@ if str(PROJECT_ROOT) not in sys.path:
 
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
-from app.agents.support_agent import (  # noqa: E402
-    build_run_config,
-    create_session_thread_id,
-    get_pending_actions,
-    initialize_agent,
-    resume_agent_turn,
-    run_agent_turn,
-)
+# Loaded lazily on first AI chat request so Render binds $PORT quickly.
+build_run_config = None
+create_session_thread_id = None
+get_pending_actions = None
+initialize_agent = None
+resume_agent_turn = None
+run_agent_turn = None
+
+
+def _ensure_agent_imports() -> None:
+    """Import LangGraph/Groq/MCP helpers lazily while preserving test patches."""
+    global build_run_config, create_session_thread_id, get_pending_actions
+    global initialize_agent, resume_agent_turn, run_agent_turn
+    if all(
+        fn is not None
+        for fn in (
+            build_run_config,
+            create_session_thread_id,
+            get_pending_actions,
+            initialize_agent,
+            resume_agent_turn,
+            run_agent_turn,
+        )
+    ):
+        return
+    from app.agents import support_agent as _sa
+
+    if build_run_config is None:
+        build_run_config = _sa.build_run_config
+    if create_session_thread_id is None:
+        create_session_thread_id = _sa.create_session_thread_id
+    if get_pending_actions is None:
+        get_pending_actions = _sa.get_pending_actions
+    if initialize_agent is None:
+        initialize_agent = _sa.initialize_agent
+    if resume_agent_turn is None:
+        resume_agent_turn = _sa.resume_agent_turn
+    if run_agent_turn is None:
+        run_agent_turn = _sa.run_agent_turn
 from app.api.auth import (  # noqa: E402
     create_access_token,
     get_current_customer,
@@ -117,6 +149,7 @@ class _AgentRuntime:
             return self._graph
         async with self._lock:
             if self._graph is None:
+                _ensure_agent_imports()
                 self._stack, self._graph = await initialize_agent()
         return self._graph
 
@@ -354,7 +387,9 @@ def list_chat_sessions(
 def new_chat_session(
     customer: dict[str, Any] = Depends(get_current_customer),
 ) -> dict[str, str]:
-    return {"thread_id": create_session_thread_id(customer["customer_id"])}
+    if create_session_thread_id is not None:
+        return {"thread_id": create_session_thread_id(customer["customer_id"])}
+    return {"thread_id": f"session_{customer['customer_id']}_{uuid.uuid4().hex[:6]}"}
 
 
 @app.get("/api/chat/sessions/{thread_id}")
@@ -365,12 +400,14 @@ async def get_chat_session(
     _assert_thread_scope(customer["customer_id"], thread_id)
     messages = get_thread_chat_history(customer["customer_id"], thread_id, limit=100)
     pending: list[dict[str, Any]] = []
-    try:
-        graph = await agent_runtime.get_graph()
-        config = build_run_config(customer, thread_id)
-        pending = await get_pending_actions(graph, config)
-    except Exception:
-        pending = []
+    if messages:
+        try:
+            _ensure_agent_imports()
+            graph = await agent_runtime.get_graph()
+            config = build_run_config(customer, thread_id)
+            pending = await get_pending_actions(graph, config)
+        except Exception:
+            pending = []
     return {
         "thread_id": thread_id,
         "messages": _serialize(messages),
@@ -388,6 +425,7 @@ async def send_chat_message(
     if not clean_msg:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty.")
 
+    _ensure_agent_imports()
     graph = await agent_runtime.get_graph()
     config = build_run_config(customer, body.thread_id)
     save_chat_message(customer["customer_id"], body.thread_id, "user", clean_msg)
@@ -409,6 +447,7 @@ async def approve_chat_action(
     customer: dict[str, Any] = Depends(get_current_customer),
 ) -> dict[str, Any]:
     _assert_thread_scope(customer["customer_id"], body.thread_id)
+    _ensure_agent_imports()
     graph = await agent_runtime.get_graph()
     config = build_run_config(customer, body.thread_id)
     decision = "y" if body.approved else "n"
